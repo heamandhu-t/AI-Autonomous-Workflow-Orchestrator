@@ -11,130 +11,159 @@ class WorkflowOrchestrator:
         self.coding_agent = CodingAgent()
         self.qa_agent = QAAgent()
 
+    # 1. Validate task dependencies
     def validate_dependencies(self, tasks, dependencies):
 
-        total_tasks = len(tasks)
+        task_ids = {task["id"] for task in tasks}
 
-        for task_number, required_tasks in dependencies.items():
+        for task_id, dependency_list in dependencies.items():
 
-            if task_number < 1 or task_number > total_tasks:
-                return False, f"Invalid task number: {task_number}"
+            if task_id not in task_ids:
+                return False, f"Invalid task ID: {task_id}"
 
-            for dependency in required_tasks:
+            for dependency in dependency_list:
 
-                if dependency < 1 or dependency > total_tasks:
+                if dependency not in task_ids:
                     return False, (
-                        f"Task {task_number} has invalid dependency "
-                        f"{dependency}."
+                        f"Task {task_id} depends on "
+                        f"non-existent task {dependency}"
                     )
 
-                if dependency == task_number:
+                if dependency == task_id:
                     return False, (
-                        f"Task {task_number} cannot depend on itself."
+                        f"Task {task_id} cannot depend on itself"
                     )
 
-        # Detect circular dependencies
         visited = set()
-        visiting = set()
+        recursion_stack = set()
 
-        def has_cycle(task_number):
+        def detect_cycle(task_id):
 
-            if task_number in visiting:
-                return True
+            visited.add(task_id)
+            recursion_stack.add(task_id)
 
-            if task_number in visited:
-                return False
+            for dependency in dependencies.get(task_id, []):
 
-            visiting.add(task_number)
+                if dependency not in visited:
 
-            for dependency in dependencies.get(task_number, []):
-                if has_cycle(dependency):
+                    if detect_cycle(dependency):
+                        return True
+
+                elif dependency in recursion_stack:
                     return True
 
-            visiting.remove(task_number)
-            visited.add(task_number)
-
+            recursion_stack.remove(task_id)
             return False
 
-        for task_number in range(1, total_tasks + 1):
+        for task_id in task_ids:
 
-            if has_cycle(task_number):
-                return False, "Circular dependency detected."
+            if task_id not in visited:
 
-        return True, "All dependencies are valid."
+                if detect_cycle(task_id):
+                    return False, "Circular dependency detected"
 
+        return True, "All dependencies are valid"
+
+    # 2. Calculate task execution order
     def get_execution_order(self, tasks, dependencies):
 
-        total_tasks = len(tasks)
+        task_ids = [task["id"] for task in tasks]
 
-        # Count dependencies for every task
         in_degree = {
-            task_number: len(dependencies.get(task_number, []))
-            for task_number in range(1, total_tasks + 1)
+            task_id: len(dependencies.get(task_id, []))
+            for task_id in task_ids
         }
-
-        # Create dependency connections
-        dependents = {
-            task_number: []
-            for task_number in range(1, total_tasks + 1)
-        }
-
-        for task_number, required_tasks in dependencies.items():
-
-            for dependency in required_tasks:
-                dependents[dependency].append(task_number)
-
-        # Start with tasks that have no dependencies
-        ready_tasks = sorted([
-            task_number
-            for task_number, count in in_degree.items()
-            if count == 0
-        ])
 
         execution_order = []
+
+        ready_tasks = [
+            task_id for task_id in task_ids
+            if in_degree[task_id] == 0
+        ]
 
         while ready_tasks:
 
             current_task = ready_tasks.pop(0)
             execution_order.append(current_task)
 
-            for dependent in sorted(dependents[current_task]):
+            for task_id in task_ids:
 
-                in_degree[dependent] -= 1
+                if current_task in dependencies.get(task_id, []):
 
-                if in_degree[dependent] == 0:
-                    ready_tasks.append(dependent)
+                    in_degree[task_id] -= 1
 
-            ready_tasks.sort()
+                    if in_degree[task_id] == 0:
+                        ready_tasks.append(task_id)
+
+        if len(execution_order) != len(task_ids):
+            raise ValueError("Circular dependency detected")
 
         return execution_order
 
+    # 3. Run complete workflow
     def run_workflow(self, user_request):
 
         if not user_request or not user_request.strip():
+
             return {
-                "status": "error",
-                "message": "Please provide a project request."
+                "status": "failed",
+                "message": "Project request cannot be empty."
             }
 
+        # Coordinator receives the request
         coordinator_result = self.coordinator.receive_request(
             user_request
         )
 
         if coordinator_result.get("status") != "workflow_started":
-            return coordinator_result
 
-        plan = coordinator_result["plan"]
-        tasks = plan.get("tasks", [])
-
-        if not tasks:
             return {
-                "status": "error",
-                "message": "No tasks found."
+                "status": "failed",
+                "message": coordinator_result.get(
+                    "message",
+                    "Coordinator could not process the request."
+                )
             }
 
-        # Current prototype dependencies
-        dependencies = {
+        # Get Scoping Agent plan
+        plan = coordinator_result.get("plan", {})
+        raw_tasks = plan.get("tasks", [])
+
+        if not raw_tasks:
+
+            return {
+                "status": "failed",
+                "message": "No tasks were generated."
+            }
+
+        # Convert string tasks into dictionaries
+        tasks = []
+
+        for index, task in enumerate(raw_tasks, start=1):
+
+            if isinstance(task, str):
+
+                tasks.append({
+                    "id": index,
+                    "task": task
+                })
+
+            elif isinstance(task, dict):
+
+                task_copy = task.copy()
+                task_copy["id"] = task_copy.get("id", index)
+
+                tasks.append(task_copy)
+
+            else:
+
+                return {
+                    "status": "failed",
+                    "message": f"Unsupported task format at position {index}."
+                }
+
+        # Prototype dependency mapping
+        dependency_template = {
             1: [],
             2: [1],
             3: [1, 2],
@@ -142,113 +171,142 @@ class WorkflowOrchestrator:
             5: [1, 2, 3, 4]
         }
 
+        dependencies = {}
+
+        for index, task in enumerate(tasks, start=1):
+
+            task_id = task["id"]
+
+            if len(tasks) == 5:
+                dependencies[task_id] = dependency_template[index]
+            else:
+                dependencies[task_id] = []
+
         # Validate dependencies
-        valid, validation_message = self.validate_dependencies(
-            tasks, dependencies
+        is_valid, validation_message = self.validate_dependencies(
+            tasks,
+            dependencies
         )
 
-        if not valid:
+        if not is_valid:
+
             return {
-                "status": "error",
-                "message": validation_message
+                "status": "failed",
+                "message": validation_message,
+                "dependency_validation": validation_message
             }
 
-        # Automatically determine execution order
+        # Calculate execution order
         execution_order = self.get_execution_order(
-            tasks, dependencies
+            tasks,
+            dependencies
         )
 
-        if len(execution_order) != len(tasks):
-            return {
-                "status": "error",
-                "message": "Unable to determine a valid execution order."
-            }
+        task_lookup = {
+            task["id"]: task for task in tasks
+        }
 
-        results = []
+        execution_results = []
         task_status = {}
 
-        # Execute tasks according to dependency order
-        for task_number in execution_order:
+        completed_tasks = 0
+        failed_tasks = 0
+        blocked_tasks = 0
 
-            task = tasks[task_number - 1]
-            required_tasks = dependencies.get(task_number, [])
+        # Execute tasks
+        for task_id in execution_order:
 
-            blocked = [
+            task = task_lookup[task_id]
+            task_dependencies = dependencies.get(task_id, [])
+
+            result = {
+                "task_id": task_id,
+                "task": task["task"],
+                "dependencies": task_dependencies
+            }
+
+            blocked_by = [
                 dependency
-                for dependency in required_tasks
+                for dependency in task_dependencies
                 if task_status.get(dependency) != "completed"
             ]
 
-            if blocked:
-                task_status[task_number] = "blocked"
+            if blocked_by:
 
-                results.append({
-                    "task_id": task_number,
-                    "task": task,
-                    "status": "blocked",
-                    "blocked_by": blocked
-                })
+                result["status"] = "blocked"
+                result["blocked_by"] = blocked_by
+
+                task_status[task_id] = "blocked"
+                blocked_tasks += 1
+
+                execution_results.append(result)
                 continue
 
-            task_result = {
-                "task_id": task_number,
-                "task": task,
-                "status": "processing",
-                "dependencies": required_tasks
-            }
-
             try:
-                coding_result = self.coding_agent.execute_task(task)
-                task_result["coding_result"] = coding_result
 
-                if coding_result.get("status") != "task_received":
-                    task_result["status"] = "failed"
-                    task_status[task_number] = "failed"
-                    results.append(task_result)
+                # Coding Agent
+                coding_result = self.coding_agent.execute_task(task["task"])
+
+                result["coding_result"] = coding_result
+
+                if (
+                    not isinstance(coding_result, dict)
+                    or coding_result.get("status") != "task_received"
+                ):
+
+                    result["status"] = "failed"
+                    result["error"] = "Coding Agent failed."
+
+                    task_status[task_id] = "failed"
+                    failed_tasks += 1
+
+                    execution_results.append(result)
                     continue
 
+                # QA Agent
                 qa_result = self.qa_agent.review_task(
-                    task, coding_result
+                    task["task"],
+                    coding_result
                 )
-                task_result["qa_result"] = qa_result
+                result["qa_result"] = qa_result
 
-                if qa_result.get("status") == "review_passed":
-                    task_result["status"] = "completed"
-                    task_status[task_number] = "completed"
+                if (
+                    not isinstance(qa_result, dict)
+                    or qa_result.get("status") != "review_passed"
+                ):
+
+                    result["status"] = "failed"
+                    result["error"] = "QA Agent review failed."
+
+                    task_status[task_id] = "failed"
+                    failed_tasks += 1
+
                 else:
-                    task_result["status"] = "failed"
-                    task_status[task_number] = "failed"
+
+                    result["status"] = "completed"
+
+                    task_status[task_id] = "completed"
+                    completed_tasks += 1
 
             except Exception as error:
-                task_result["status"] = "failed"
-                task_result["error"] = str(error)
-                task_status[task_number] = "failed"
 
-            results.append(task_result)
+                result["status"] = "failed"
+                result["error"] = str(error)
 
-        completed = sum(
-            1 for status in task_status.values()
-            if status == "completed"
-        )
+                task_status[task_id] = "failed"
+                failed_tasks += 1
 
-        failed = sum(
-            1 for status in task_status.values()
-            if status == "failed"
-        )
+            execution_results.append(result)
 
-        blocked = sum(
-            1 for status in task_status.values()
-            if status == "blocked"
-        )
-
+        # Final result
         return {
             "project": user_request,
             "status": "workflow_processed",
             "total_tasks": len(tasks),
-            "completed_tasks": completed,
-            "failed_tasks": failed,
-            "blocked_tasks": blocked,
+            "completed_tasks": completed_tasks,
+            "failed_tasks": failed_tasks,
+            "blocked_tasks": blocked_tasks,
             "dependency_validation": validation_message,
             "execution_order": execution_order,
-            "execution_results": results
+            "execution_results": execution_results
         }

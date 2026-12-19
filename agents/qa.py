@@ -5,10 +5,19 @@ class QAAgent:
 
     def review_task(self, task, result):
 
-        if not task.strip():
+        if not isinstance(task, str) or not task.strip():
             return {
+                "agent": self.name,
                 "status": "error",
-                "message": "No task provided."
+                "message": "No valid task provided."
+            }
+
+        if not isinstance(result, dict):
+            return {
+                "agent": self.name,
+                "task": task,
+                "status": "review_failed",
+                "message": "Invalid coding result provided."
             }
 
         if result.get("status") == "task_received":

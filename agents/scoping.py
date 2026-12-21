@@ -1,3 +1,4 @@
+
 class ScopingAgent:
     """Agent responsible for breaking project requests into tasks."""
 
@@ -5,10 +6,12 @@ class ScopingAgent:
         self.name = "Scoping Agent"
 
     def create_plan(self, user_request):
-        if not user_request.strip():
+
+        if not isinstance(user_request, str) or not user_request.strip():
             return {
+                "agent": self.name,
                 "status": "error",
-                "message": "No project request provided."
+                "message": "No valid project request provided."
             }
 
         tasks = [
@@ -21,7 +24,7 @@ class ScopingAgent:
 
         return {
             "agent": self.name,
-            "project": user_request,
+            "project": user_request.strip(),
             "status": "plan_created",
             "tasks": tasks
         }

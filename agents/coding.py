@@ -1,3 +1,4 @@
+
 class CodingAgent:
 
     def __init__(self):
@@ -5,10 +6,11 @@ class CodingAgent:
 
     def execute_task(self, task):
 
-        if not task.strip():
+        if not isinstance(task, str) or not task.strip():
             return {
+                "agent": self.name,
                 "status": "error",
-                "message": "No coding task provided."
+                "message": "No valid coding task provided."
             }
 
         return {
